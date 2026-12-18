@@ -6,8 +6,10 @@
 
 ## ✨ Recursos
 
-- Orquestração de Sagas com múltiplos passos
-- Suporte a comandos e compensações
+- Orquestração de Sagas com múltiplos passos, um comando por vez, com resposta de cada participante
+- Compensações em ordem inversa quando um participante responde com falha
+- Sagas coreografadas com `@event_handler` e `broker.publish_event`
+- Broker em memória (`InMemoryBroker`) para testes
 - Adaptador para RabbitMQ (via `aio-pika`)
 - Repositório de Sagas em memória
 - Suporte a tolerância a falhas via `pyfaulttolerance`
@@ -26,32 +28,71 @@ pip install pytram-saga
 ---
 ## 🚀 Exemplo de Uso
 
+### Saga orquestrada
+
 ```python
+from pytram.messaging.rabbitmq import RabbitMQAdapter
+from pytram.dispatcher import make_dispatcher
+from pytram.registry.command import command_handler
+from pytram.persistence.memory import InMemorySagaRepository
 from pytram.saga.step import SagaStep
 from pytram.saga.orchestrator import SagaOrchestrator
-from pytram.persistence.memory import InMemorySagaRepository
-from pytram.messaging.rabbitmq import RabbitMQAdapter
+
+@command_handler("CobrarPagamento")
+async def cobrar(dados):
+    return {"transacao": "tx-77"}   # o retorno é somado aos dados da saga
+
+@command_handler("ReservarEstoque")
+async def reservar(dados):
+    raise RuntimeError("estoque indisponível")   # vira uma resposta FAILURE
 
 async def main():
-    broker = RabbitMQAdapter("amqp://user:pass@host/vhost")
+    broker = RabbitMQAdapter("amqp://guest:guest@localhost/")
     await broker.connect()
+    despachar = make_dispatcher(broker)          # executa e responde à saga
+    for fila in ["CriarPedido", "CobrarPagamento", "ReservarEstoque",
+                 "EstornarPagamento", "CancelarPedido"]:
+        await broker.subscribe(fila, despachar)
 
-    steps = [
-        SagaStep(command="step1"),
-        SagaStep(command="step2", compensation="compensate_step2"),
-        SagaStep(command="step3")
+    passos = [
+        SagaStep("CriarPedido",     "CancelarPedido"),
+        SagaStep("CobrarPagamento", "EstornarPagamento"),
+        SagaStep("ReservarEstoque"),
     ]
-
-    repo = InMemorySagaRepository()
-
-    orchestrator = SagaOrchestrator("MySaga", steps, broker, repo)
-
-    await orchestrator.start("saga-001", {"user_id": 42, "amount": 100.0})
-
+    saga = SagaOrchestrator("CompraSaga", passos, broker, InMemorySagaRepository())
+    await saga.start("saga-001", {"pedido": 42, "valor": 250.0})
+    final = await saga.wait("saga-001", timeout=10)
+    print(final.state)   # COMPENSATED
 ```
 
----
+Estados: `STARTED` → `COMPLETED`, ou `STARTED` → `COMPENSATING` → `COMPENSATED`.
+Se uma compensação falhar, a saga termina em `FAILED` e `instance.error` descreve o motivo.
 
+### Saga coreografada
+
+```python
+from pytram.registry.event import event_handler
+
+@event_handler("PedidoCriado")
+async def pagamento_cobra(dados):
+    await broker.publish_event("PagamentoAprovado", dados)
+
+@event_handler("EstoqueIndisponivel")
+async def pagamento_estorna(dados):
+    await broker.publish_event("PagamentoEstornado", dados)
+```
+
+Exemplos completos em `examples/`. Testes: `pytest -q tests`.
+
+### Mudanças na 0.3.0
+
+- `SagaOrchestrator` espera a resposta de cada participante (`await_replies=True`). Use `await_replies=False` para o comportamento da 0.2.
+- Uma falha compensa todos os passos já concluídos, mesmo que o passo que falhou não tenha compensação.
+- Novo `pytram.dispatcher.make_dispatcher(broker)`, que agora faz parte do pacote.
+- `BrokerAdapter` ganhou `send(destino, envelope)` (abstrato), `publish(..., kind=...)` e `publish_event(...)`. Adaptadores próprios precisam implementar `send`.
+- A retentativa (`retry_async`) passou a envolver cada publicação, e não o `start`. O `CircuitBreaker` do `start` foi removido.
+
+---
 ## 📚 Estrutura da Arquitetura
 ```
 +--------------------+
