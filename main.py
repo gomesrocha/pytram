@@ -3,7 +3,7 @@ from pytram.saga.orchestrator import SagaOrchestrator
 from pytram.saga.step import SagaStep
 from pytram.persistence.memory import InMemorySagaRepository
 from pytram.messaging.rabbitmq import RabbitMQAdapter
-from dispatcher import dispatch_message
+from pytram.dispatcher import make_dispatcher
 from pytram.registry.command import command_handler
 
 @command_handler("CreateOrder")
@@ -29,6 +29,7 @@ async def cancel_payment(data: dict):
 async def main():
     broker = RabbitMQAdapter("amqp://guest:guest@localhost/")
     await broker.connect()
+    dispatch_message = make_dispatcher(broker)  # executa o comando e responde à saga
 
     # Inscreve consumidor para cada comando
     await broker.subscribe("CreateOrder", dispatch_message)
@@ -49,6 +50,8 @@ async def main():
 
     # Inicia a saga com ID e payload
     await orchestrator.start("saga-001", {"order_id": 99, "amount": 150.0})
+    final = await orchestrator.wait("saga-001", timeout=10)
+    print("Estado final:", final.state)
 
 if __name__ == "__main__":
     asyncio.run(main())

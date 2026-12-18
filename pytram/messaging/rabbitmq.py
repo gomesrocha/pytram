@@ -3,9 +3,11 @@ import json
 from typing import Callable, Any
 from .base import BrokerAdapter
 
+
 class RabbitMQAdapter(BrokerAdapter):
     """
     Implementação do BrokerAdapter usando RabbitMQ com o aio-pika.
+    Usa a exchange padrão: o nome do destino é o nome da fila.
     """
 
     def __init__(self, url: str):
@@ -17,16 +19,18 @@ class RabbitMQAdapter(BrokerAdapter):
         self.connection = await aio_pika.connect_robust(self.url)
         self.channel = await self.connection.channel()
 
-    async def publish(self, destination: str, message: dict):
+    async def close(self):
+        if self.connection:
+            await self.connection.close()
+
+    async def send(self, destination: str, envelope: dict):
+        await self.channel.declare_queue(destination, durable=True)
         await self.channel.default_exchange.publish(
             aio_pika.Message(
-                body=json.dumps({
-                    "kind": "command",
-                    "type": destination,
-                    "payload": message
-                }).encode()
+                body=json.dumps(envelope).encode(),
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
             ),
-            routing_key=destination
+            routing_key=destination,
         )
 
     async def subscribe(self, queue: str, handler: Callable[[dict], Any]):
